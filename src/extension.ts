@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { ApiError, Billing, NoctHostClient, Server, contextValueFor, priceLabel, sshCommand } from "./api";
+import { ApiError, Billing, NoctHostClient, Server, contextValueFor, priceLabel, resolveApiUrl, sshCommand, sshTarget } from "./api";
 
 const SECRET_KEY = "nocthost.apiKey";
 const DASHBOARD = "https://nocthost.com/dashboard";
@@ -9,7 +9,8 @@ type Node = ServerNode | InfoNode;
 class ServerNode extends vscode.TreeItem {
   constructor(readonly server: Server) {
     super(server.label || server.id, vscode.TreeItemCollapsibleState.None);
-    const parts = [server.ipv4 ?? "", server.status === "ACTIVE" ? "" : server.status.toLowerCase(), priceLabel(server)];
+    const target = sshTarget(server);
+    const parts = [target?.address ?? "", server.status === "ACTIVE" ? "" : server.status.toLowerCase(), priceLabel(server)];
     this.description = parts.filter(Boolean).join(" · ");
     this.tooltip = new vscode.MarkdownString(
       [
@@ -18,6 +19,13 @@ class ServerNode extends vscode.TreeItem {
         `Cloud: ${server.provider}, region ${server.region}`,
         `Plan: ${server.plan}${server.image ? `, ${server.image}` : ""}`,
         server.ipv4 ? `IPv4: \`${server.ipv4}\`` : "",
+        !server.ipv4 && target?.kind === "nat"
+          ? `SSH: \`${target.address}\` (shared IPv4, port ${target.port})` +
+            (server.nat?.portStart && server.nat?.portCount
+              ? `\n\nForwarded ports: ${server.nat.portStart}-${server.nat.portStart + server.nat.portCount - 1}`
+              : "")
+          : "",
+        server.ipv6 ? `IPv6: \`${server.ipv6}\`` : "",
         priceLabel(server) ? `Price: ${priceLabel(server)}` : "",
       ]
         .filter(Boolean)
@@ -76,6 +84,22 @@ class ServersProvider implements vscode.TreeDataProvider<Node> {
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const secrets = context.secrets;
+  const version: string = String(context.extension?.packageJSON?.version ?? "0.0.0");
+
+  // nocthost.apiUrl decides where the API key is sent, so it is read only from
+  // user (global) settings. A value in a workspace or folder settings file is
+  // ignored on purpose: a cloned repository must not be able to redirect the key.
+  let warnedUrl: string | undefined;
+  const apiUrl = (): string => {
+    const info = vscode.workspace.getConfiguration("nocthost").inspect<string>("apiUrl");
+    const resolved = resolveApiUrl(info?.globalValue ?? info?.defaultValue);
+    if (resolved.warning && warnedUrl !== resolved.warning) {
+      warnedUrl = resolved.warning;
+      void vscode.window.showWarningMessage(`NoctHost: ${resolved.warning}`);
+    }
+    return resolved.url;
+  };
+  const makeClient = (key: string) => new NoctHostClient(apiUrl(), key, { version });
 
   const setHasKey = async () => {
     const key = await secrets.get(SECRET_KEY);
@@ -85,8 +109,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const getClient = async (): Promise<NoctHostClient | undefined> => {
     const key = await secrets.get(SECRET_KEY);
     if (!key) return undefined;
-    const apiUrl = vscode.workspace.getConfiguration("nocthost").get<string>("apiUrl") || "https://api.nocthost.com";
-    return new NoctHostClient(apiUrl, key);
+    return makeClient(key);
   };
 
   const provider = new ServersProvider(getClient);
@@ -144,9 +167,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       validateInput: (v) => (v.trim().length < 8 ? "This does not look like an API key." : undefined),
     });
     if (!key) return;
-    const apiUrl = vscode.workspace.getConfiguration("nocthost").get<string>("apiUrl") || "https://api.nocthost.com";
     try {
-      await new NoctHostClient(apiUrl, key.trim()).billing();
+      await makeClient(key.trim()).billing();
     } catch (e) {
       void vscode.window.showErrorMessage(`NoctHost: ${e instanceof Error ? e.message : String(e)}`);
       return;
@@ -173,17 +195,25 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
 
   register("nocthost.copyIp", async (node?: ServerNode) => {
-    if (!node?.server.ipv4) return void vscode.window.showWarningMessage("This server has no IP address yet.");
-    await vscode.env.clipboard.writeText(node.server.ipv4);
-    void vscode.window.showInformationMessage(`Copied ${node.server.ipv4}`);
+    const target = node && sshTarget(node.server);
+    if (!target) return void vscode.window.showWarningMessage("This server has no IP address yet.");
+    await vscode.env.clipboard.writeText(target.address);
+    void vscode.window.showInformationMessage(`Copied ${target.address}`);
   });
 
   register("nocthost.ssh", (node?: ServerNode) => {
-    if (!node?.server.ipv4) return void vscode.window.showWarningMessage("This server has no IP address yet.");
+    const target = node && sshTarget(node.server);
+    if (!node || !target) return void vscode.window.showWarningMessage("This server has no IP address yet.");
     const user = vscode.workspace.getConfiguration("nocthost").get<string>("sshUser") || "root";
+    let cmd: string;
+    try {
+      cmd = sshCommand(user, target.host, target.port);
+    } catch (e) {
+      return void vscode.window.showErrorMessage(`NoctHost: ${e instanceof Error ? e.message : String(e)}`);
+    }
     const term = vscode.window.createTerminal({ name: `ssh ${node.server.label}` });
     term.show();
-    term.sendText(sshCommand(user, node.server.ipv4));
+    term.sendText(cmd);
   });
 
   const power = (verb: "reboot" | "stop" | "start", title: string) =>

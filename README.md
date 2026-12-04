@@ -6,8 +6,8 @@ See and manage your [NoctHost](https://nocthost.com) cloud servers without leavi
 
 - **Servers view** in the activity bar: every server with its IP, status, cloud, region and price.
 - **Balance** and current hourly spend at the top of the list.
-- **SSH in one click**: opens a terminal with `ssh root@<ip>`.
-- **Copy IP**, **open in dashboard**.
+- **SSH in one click**: opens a terminal with `ssh root@<ip>`. NoctHost Cloud servers without their own IPv4 connect through the shared address and port (`ssh -p <port> root@<address>`), IPv6-only servers over IPv6.
+- **Copy address**, **open in dashboard**.
 - **Reboot, power off, power on.**
 - **Destroy** with a typed confirmation (you type the server name).
 - Auto-refresh every 30 seconds while the view is open.
@@ -24,7 +24,7 @@ New servers are deployed from the dashboard (the **+** button opens it). Prices 
 
 | Setting | Default | |
 |---|---|---|
-| `nocthost.apiUrl` | `https://api.nocthost.com` | API base URL |
+| `nocthost.apiUrl` | `https://api.nocthost.com/v1` | API base URL. User settings only (workspace settings are ignored), `https://` only |
 | `nocthost.sshUser` | `root` | User for the SSH command |
 | `nocthost.autoRefreshSeconds` | `30` | Refresh interval, `0` turns it off |
 
